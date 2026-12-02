@@ -31,6 +31,33 @@ const QUESTION_TYPES = [
   ["matching", "Matching"],
   ["table", "Table with answer cells"],
 ];
+const QUESTION_TYPE_GROUPS = [
+  {
+    label: "Multiple Choice",
+    types: [
+      ["mc_box", "A–D with answer boxes"],
+      ["mc_single_box", "One answer box"],
+      ["mc_circle", "Fillable circles"],
+    ],
+  },
+  {
+    label: "Written Response",
+    types: [
+      ["answer_space", "Large blank answer space"],
+      ["short_answer", "Short answer"],
+      ["fill_blanks", "Fill in the blanks"],
+    ],
+  },
+  {
+    label: "Structured",
+    types: [
+      ["comprehension", "Comprehension passage"],
+      ["ordering", "Ordering"],
+      ["matching", "Matching"],
+      ["table", "Table with answer cells"],
+    ],
+  },
+];
 function GenerationProgress({ seconds = 0, title, compact = false, readingProgress = "" }) {
   // The provider returns one final response, rather than streamed milestones.
   // Keep this indicator deliberately capped until that response arrives.
@@ -643,6 +670,23 @@ export function CreatePaper() {
   }
   async function save() {
     setError("");
+    const emptyQuestion = content?.questions.find(
+      (question) => !String(question.text || "").trim(),
+    );
+    if (emptyQuestion) {
+      setError(`Add question text to question ${emptyQuestion.id} before saving.`);
+      return;
+    }
+    const hasAnswerKey = key.some((entry) => String(entry.answer || "").trim());
+    if (
+      hasAnswerKey &&
+      key.some((entry) => !String(entry.answer || "").trim())
+    ) {
+      setError(
+        "Complete every answer key entry, or clear the answers to save without an answer key.",
+      );
+      return;
+    }
     setBusy("Saving your paper and linked answer key");
     try {
       const r = await api("papers", {
@@ -650,7 +694,7 @@ export function CreatePaper() {
         groupId,
         fileIds: files.map((f) => f.id),
         content,
-        answerKey: key.length ? key : null,
+        answerKey: hasAnswerKey ? key : null,
         keySource,
       });
       router.push("/papers/" + r.paperId);
@@ -1031,7 +1075,7 @@ export function CreatePaper() {
           setFont={setComposerFont}
           fontSize={composerFontSize}
           setFontSize={setComposerFontSize}
-          onAddPage={() => set("pages", Math.min(30, Number(settings.pages) + 1))}
+          onChangePageCount={(count) => set("pages", count)}
           onClose={() => setComposerOpen(false)}
           onGenerate={() => generate(true)}
           disabled={!!busy}
@@ -1050,12 +1094,14 @@ function PaperComposer({
   setFont,
   fontSize,
   setFontSize,
-  onAddPage,
+  onChangePageCount,
   onClose,
   onGenerate,
   disabled,
 }) {
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [openGroups, setOpenGroups] = useState({});
+  const [pageSettings, setPageSettings] = useState({});
   function update(id, patch) {
     setBlocks((current) =>
       current.map((block) => (block.id === id ? { ...block, ...patch } : block)),
@@ -1097,6 +1143,68 @@ function PaperComposer({
       next.splice(to, 0, item);
       return next;
     });
+  }
+  function movePage(page, direction) {
+    const target = page + direction;
+    if (target < 1 || target > pages) return;
+    setBlocks((current) => current.map((block) => ({
+      ...block,
+      page: block.page === page ? target : block.page === target ? page : block.page,
+    })));
+    setPageSettings((current) => {
+      const next = { ...current };
+      [next[page], next[target]] = [next[target], next[page]];
+      return next;
+    });
+  }
+  function duplicatePage(page) {
+    if (pages >= 30) return;
+    setBlocks((current) => {
+      const occupied = new Set(current.map((block) => block.id));
+      let suffix = 1;
+      const copies = current.filter((block) => block.page === page).map((block) => {
+        let id;
+        do { id = `paper-question-${suffix++}`; } while (occupied.has(id));
+        occupied.add(id);
+        return { ...block, id, page: page + 1 };
+      });
+      return [
+        ...current.map((block) => block.page > page ? { ...block, page: block.page + 1 } : block),
+        ...copies,
+      ];
+    });
+    setPageSettings((current) => {
+      const next = { ...current };
+      for (let index = pages; index > page; index -= 1) {
+        if (next[index]) next[index + 1] = next[index];
+      }
+      if (next[page]) next[page + 1] = { ...next[page] };
+      return next;
+    });
+    onChangePageCount(pages + 1);
+  }
+  function deletePage(page) {
+    if (pages <= 1) return;
+    const destination = page > 1 ? page - 1 : 2;
+    setBlocks((current) => current.flatMap((block) => {
+      if (block.page === page) return [{ ...block, page: destination > page ? destination - 1 : destination }];
+      if (block.page > page) return [{ ...block, page: block.page - 1 }];
+      return [block];
+    }));
+    setPageSettings((current) => {
+      const next = {};
+      for (let index = 1; index <= pages; index += 1) {
+        if (index !== page && current[index]) next[index > page ? index - 1 : index] = current[index];
+      }
+      return next;
+    });
+    onChangePageCount(pages - 1);
+  }
+  function updatePageSettings(page, patch) {
+    setPageSettings((current) => ({
+      ...current,
+      [page]: { size: "A4", orientation: "portrait", margins: "normal", ...current[page], ...patch },
+    }));
   }
   function beginToolboxDrag(event, type) {
     event.dataTransfer.setData("application/x-revision-question-type", type);
@@ -1140,7 +1248,7 @@ function PaperComposer({
             <span>Arrange question types across your pages</span>
           </div>
           <div className="composer-toolbar-controls">
-            <button className="secondary" onClick={onAddPage} disabled={pages >= 30}>
+            <button className="secondary" onClick={() => onChangePageCount(Math.min(30, Number(pages) + 1))} disabled={pages >= 30}>
               + Add page
             </button>
             <label>
@@ -1173,15 +1281,40 @@ function PaperComposer({
           {Array.from({ length: Math.max(1, Number(pages) || 1) }, (_, index) => {
             const page = index + 1;
             const pageBlocks = blocks.filter((block) => block.page === page);
+            const currentPageSettings = { size: "A4", orientation: "portrait", margins: "normal", ...pageSettings[page] };
             return (
               <article
                 className="composer-page"
                 key={page}
+                style={{
+                  "--composer-page-aspect": currentPageSettings.orientation === "landscape"
+                    ? (currentPageSettings.size === "Letter" ? "11 / 8.5" : "297 / 210")
+                    : (currentPageSettings.size === "Letter" ? "8.5 / 11" : "210 / 297"),
+                  "--composer-page-padding": currentPageSettings.margins === "narrow" ? "10px" : currentPageSettings.margins === "wide" ? "22px" : "15px",
+                }}
                 onDragOver={(event) => event.preventDefault()}
                 onDrop={(event) => dropOnPage(event, page)}
                 aria-label={`Paper page ${page}, drop question types here`}
               >
-                <header><span>PAGE {page}</span><small>{pageBlocks.length ? `${pageBlocks.length} question group${pageBlocks.length === 1 ? "" : "s"}` : "Drop a question box here"}</small></header>
+                <header className="composer-page-header">
+                  <span>PAGE {page}</span>
+                  <small>{pageBlocks.length ? `${pageBlocks.length} question group${pageBlocks.length === 1 ? "" : "s"}` : "Drop a question box here"}</small>
+                  <details className="composer-page-menu">
+                    <summary aria-label={`Page ${page} controls`} title="Page controls">•••</summary>
+                    <div className="composer-page-menu-panel">
+                      <button type="button" onClick={() => duplicatePage(page)} disabled={pages >= 30}>Duplicate page</button>
+                      <button type="button" onClick={() => movePage(page, -1)} disabled={page === 1}>Move page up</button>
+                      <button type="button" onClick={() => movePage(page, 1)} disabled={page >= pages}>Move page down</button>
+                      <details className="composer-page-settings">
+                        <summary>Page settings</summary>
+                        <label>Paper size<select value={currentPageSettings.size} onChange={(event) => updatePageSettings(page, { size: event.target.value })}><option>A4</option><option>Letter</option></select></label>
+                        <label>Orientation<select value={currentPageSettings.orientation} onChange={(event) => updatePageSettings(page, { orientation: event.target.value })}><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></label>
+                        <label>Margins<select value={currentPageSettings.margins} onChange={(event) => updatePageSettings(page, { margins: event.target.value })}><option value="narrow">Narrow</option><option value="normal">Normal</option><option value="wide">Wide</option></select></label>
+                      </details>
+                      <button type="button" className="danger" onClick={() => deletePage(page)} disabled={pages <= 1}>Delete page</button>
+                    </div>
+                  </details>
+                </header>
                 <div className="composer-page-body">
                   {pageBlocks.length ? pageBlocks.map((block) => {
                     const label = QUESTION_TYPES.find(([id]) => id === block.type)?.[1] || block.type;
@@ -1244,23 +1377,35 @@ function PaperComposer({
           <p>Drag a question type onto a page. Its detailed card appears on the paper.</p>
         </div>
         <div className="composer-toolbox" aria-label="Question type toolbox">
-          {QUESTION_TYPES.map(([type, label]) => (
-            <div
-              className="composer-toolbox-item"
-              key={type}
-              draggable
-              onDragStart={(event) => beginToolboxDrag(event, type)}
+          {QUESTION_TYPE_GROUPS.map(({ label: groupLabel, types }) => (
+            <details
+              className="composer-toolbox-group"
+              key={groupLabel}
+              open={Boolean(openGroups[groupLabel])}
+              onToggle={(event) => setOpenGroups((current) => ({ ...current, [groupLabel]: event.currentTarget.open }))}
             >
-              <span className="composer-toolbox-grip" aria-hidden="true">⠿</span>
-              <span>{label}</span>
-              <button
-                type="button"
-                className="composer-toolbox-add"
-                aria-label={`Add ${label} to page 1`}
-                onClick={() => addBlock(type)}
-              >+
-              </button>
-            </div>
+              <summary><span>{groupLabel}</span><small>{types.length} types</small></summary>
+              <div className="composer-toolbox-group-items">
+                {types.map(([type, itemLabel]) => (
+                  <div
+                    className="composer-toolbox-item"
+                    key={type}
+                    draggable
+                    onDragStart={(event) => beginToolboxDrag(event, type)}
+                  >
+                    <span className="composer-toolbox-grip" aria-hidden="true">⠿</span>
+                    <span>{itemLabel}</span>
+                    <button
+                      type="button"
+                      className="composer-toolbox-add"
+                      aria-label={`Add ${itemLabel} to page 1`}
+                      onClick={() => addBlock(type)}
+                    >+
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </details>
           ))}
         </div>
         <div className="composer-more-details">
@@ -2317,6 +2462,40 @@ export function PaperEditor({
       answerKey.filter((k) => ids.has(k.questionId)),
     );
   }
+  function addPage() {
+    const lastPage = Math.max(0, ...pages);
+    if (lastPage >= 30) return;
+    const qid = String(
+      Math.max(0, ...content.questions.map((item) => Number(item.id) || 0)) + 1,
+    );
+    update(
+      {
+        ...content,
+        questions: [
+          ...content.questions,
+          {
+            id: qid,
+            type: "short_answer",
+            text: "",
+            passage: "",
+            marks: 2,
+            page: lastPage + 1,
+            space: 4,
+            lineSpacing: 7,
+            topic: "General",
+            options: [],
+            items: [],
+          },
+        ],
+      },
+      [
+        ...answerKey,
+        { questionId: qid, answer: "", rubric: "", alternatives: [] },
+      ],
+    );
+    setPage(lastPage + 1);
+    setEditingQuestion(qid);
+  }
   function question(q, field, value) {
     update({
       ...content,
@@ -2524,6 +2703,14 @@ export function PaperEditor({
               ▤<small>Page {p}</small>
             </button>
           ))}
+          <button
+            type="button"
+            className="secondary small page-rail-add"
+            disabled={pages.length >= 30}
+            onClick={addPage}
+          >
+            ＋ Add page
+          </button>
           <button
             className="secondary small"
             disabled={pages.indexOf(selectedPage) === 0}

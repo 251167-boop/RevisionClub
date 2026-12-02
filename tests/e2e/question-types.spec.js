@@ -1,5 +1,38 @@
 const { test, expect } = require("@playwright/test");
 
+test("manual papers can add a page and save without an answer key", async ({
+  page,
+}) => {
+  const name = `ManualPages${Date.now()}`;
+  await page.goto("/signIn?mode=signup");
+  await page.getByLabel("Username", { exact: true }).fill(name);
+  await page.getByLabel("Email", { exact: true }).fill(`${name}@example.test`);
+  await page
+    .getByLabel("Password", { exact: true })
+    .fill("LocalQA-password-2026");
+  await page.getByRole("button", { name: "Create account" }).click();
+  await expect(page).toHaveURL(/dashboard/);
+
+  await page.goto("/papers/create");
+  await page.getByLabel("Paper title", { exact: true }).fill("Manual pages QA");
+  await page.getByRole("button", { name: "Write a manual paper" }).click();
+  await page.getByRole("button", { name: "Edit question 1" }).click();
+  await page
+    .getByLabel("Question 1 text", { exact: true })
+    .fill("What is 2 + 2?");
+
+  await page.getByRole("button", { name: "＋ Add page" }).click();
+  await expect(page.locator(".page-thumb")).toHaveCount(2);
+  await page.getByRole("button", { name: "Page 2" }).click();
+  await page.getByRole("button", { name: "Edit question 2" }).click();
+  await page
+    .getByLabel("Question 2 text", { exact: true })
+    .fill("What is 3 + 3?");
+
+  await page.getByRole("button", { name: "Save to My Papers" }).click();
+  await expect(page).toHaveURL(/papers\/[a-f0-9-]+$/);
+});
+
 test("the ten base question formats render and accept their intended responses", async ({
   page,
 }) => {
